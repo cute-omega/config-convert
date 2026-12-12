@@ -36,6 +36,39 @@ DNS 版只**补充**缺失的条目，不会覆盖上游已提供的 IP。
 
 **注意**：示范中的加法不满足交换律，从左向右结合。左边的配置效力高于右边的。
 
+### ECH 域名的预设 IP 以权威层为准
+
+上游配置（Sheas Cealer 等）给出的 IP 是给 hosts 工具用的，可能早已失效，也不适配
+dev-sidecar 的 ECH 策略。更麻烦的是 dev-sidecar 的匹配顺序：精确键和 `*.domain`
+快速匹配优先于官方配置里的正则键（如 `^(.+\.)?x\.com$`），所以上游的旧 IP 会把
+官方 IP 盖掉。
+
+典型事故：Sheas 把 `x.com` / `*.x.com` 指向 Fastly `151.101.2.146`，盖掉了官方的
+Cloudflare `172.67.172.22`；本机访问 x.com 时 ECH 握手打到不支持共享 ECH 配置的边缘，
+表现为 408 或长时间超时。
+
+脚本在合并前会调用 `reconcile_ech_preset_ips`，以 `manual_config` + 官方配置作为权威层，
+对 `server.dns.ech.preSetIpDomains` 里**真正会使用预设 IP** 的域名：
+
+- 上游键与官方生效键同名时，用官方的值整体替换（丢掉上游追加的 IP）；
+- 上游的精确键或 `*.domain` / `*domain` 快速匹配键优先级更高时，删除该键，让官方键接管；
+- 官方没有预设 IP 的 ECH 域名，允许上游补充。
+
+合并完成后还会执行 `find_ech_preset_ip_conflicts` 自检；只要还有 ECH 域名没有用上权威层
+的预设 IP，脚本会打印 `::error::` 并以非 0 退出，阻止把错误配置发布出去。官方配置拉取失败、
+走回退产物时仍会做对齐，但不做硬失败（此时无法证明回退产物本身正确），并会在 `updateLog` 里标注。
+
+#### 上游规则的临时排除
+
+`assets/sheas_excluded_domains.json5` 只作用于 Sheas Cealer 层，用于在上游修复前先摘掉
+明确的坏规则（不影响官方、8odream 的同名键）。当前排除：
+
+- `x.com`、`*.x.com`、`*twitter.com`：上游仍指向 Fastly `151.101.2.146`
+- `*twimg.com`：上游仍指向 Fastly `151.101.0.159`
+
+等 `SpaceTimee/Cealing-Host` 更新这些条目后，删除该文件里的对应行即可。即使上游继续提供
+旧 IP，前面的 ECH 对齐逻辑也会兜底，不会让旧 IP 盖住官方配置。
+
 传 `--dns` 时，脚本**在标准版之外再**产出一份 **DNS 版**：把结果深拷贝一份，用可信 DNS（`header.TRUSTED_DNS_SERVERS`，
 默认 Cloudflare / Google / Quad9 及两个 DoH）并发解析 `server.intercepts` 中可解析的域名
 （跳过 `*.x.com`、`^/Homebrew/.*$` 这类通配符与正则键），把得到的 IP 补进 `server.preSetIpList`。

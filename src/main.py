@@ -13,6 +13,7 @@ from Config import (
     RemoteConfig,
     SheasCealerConfig,
 )
+from ExtendedDict import ExtendedDict
 from header import (
     TRUSTED_DNS_SERVERS,
     dns_config_id,
@@ -20,9 +21,14 @@ from header import (
     final_config_dns_path,
     final_config_path,
     manual_path,
+    sheas_excluded_domains_path,
     xget_config_path,
 )
-from utils import resolve_pre_set_ip_list
+from utils import (
+    find_ech_preset_ip_conflicts,
+    reconcile_ech_preset_ips,
+    resolve_pre_set_ip_list,
+)
 from verify_host import probe_and_fill_verify_host
 
 logger = logging.getLogger(__name__)
@@ -93,6 +99,15 @@ def main():
     sheas_cealer = SheasCealerConfig(
         "SpaceTimee/Cealing-Host/raw/main/Cealing-Host.json", "Sheas Cealer"
     )
+    # 临时排除 Sheas 里已失效的规则（只影响 Sheas 层，官方/8odream 的同名键仍保留）
+    with open(sheas_excluded_domains_path, encoding="utf-8") as f:
+        sheas_excluded_domains: list[str] = load(f)
+    if sheas_excluded_domains:
+        sheas_cealer.config = sheas_cealer.config - sheas_excluded_domains
+        logger.info(
+            "临时排除 Sheas Cealer 规则："
+            + ", ".join(sheas_excluded_domains)
+        )
 
     # 读取 8odream 配置
     _8odream = GithubConfig(
@@ -112,18 +127,59 @@ def main():
             f"⚠ 官方配置拉取失败，本次沿用上一次产物；请检查官方源：{OFFICIAL_CONFIG_PATH}"
         )
 
+    # 可选：Xget 全平台加速规则（独立文件，默认不启用）
+    xget = LocalConfig(xget_config_path, "Xget") if args.xget else None
+
+    # ECH 预设 IP 的权威层：manual 最高，其次是官方配置；官方拉取失败时用回退产物。
+    # 回退产物本身也是上一次的完整配置，用它做 ECH 预设的基准不会比“完全不校验”更差。
+    ech_authority = manual.config + official.config
+
+    # ECH 域名必须用权威层（manual + 官方）里的预设 IP：上游（Sheas 等）的旧 IP 在
+    # dev-sidecar 的匹配顺序里优先级更高（精确键 / *.domain 快速匹配），会把权威 IP 盖住。
+    # 例：Sheas 把 x.com 指向 Fastly 151.101.2.146，导致 ECH 握手打到不支持的边缘。
+    adjusted = reconcile_ech_preset_ips(sheas_cealer.config, ech_authority)
+    adjusted += reconcile_ech_preset_ips(_8odream.config, ech_authority)
+    if xget is not None:
+        adjusted += reconcile_ech_preset_ips(xget.config, ech_authority)
+    if adjusted:
+        logger.info(
+            f"ECH 预设 IP 对齐权威配置：调整 {adjusted} 个上游 preSetIpList 键"
+        )
+
     # 合并配置
     final_config = (
         manual.config + sheas_cealer.config + _8odream.config + official.config
     )
 
     # 可选：并入 Xget 全平台加速规则（独立文件，默认不启用）
-    if args.xget:
-        final_config = final_config + LocalConfig(xget_config_path, "Xget").config
+    if xget is not None:
+        final_config = final_config + xget.config
 
     # 排除域名最后处理，确保对全部来源生效
     final_config = final_config - excluded_domains
     logger.info("Finish merging all configs and clearing excluded domain rules")
+
+    def assert_no_ech_conflicts(config: ExtendedDict, label: str):
+        """ECH 域名最终生效的 IP 必须与权威配置一致，否则拒绝产出。
+
+        官方配置拉取失败时只对齐、不硬失败：此时权威层是回退产物，无法证明它本身正确。
+        """
+        if official_failure is not None:
+            return
+        conflicts = find_ech_preset_ip_conflicts(config, ech_authority)
+        for pattern, host, final_key, official_key in conflicts:
+            logger.error(
+                f"{label}：ECH 域名 {pattern}（{host}）的预设 IP 未与权威层对齐，"
+                f"最终生效键 {final_key!r}，权威键 {official_key!r}"
+            )
+        if conflicts:
+            print(
+                f"::error::{label} 有 {len(conflicts)} 个 ECH 域名的预设 IP "
+                f"与权威层不一致，已阻止产出"
+            )
+            raise SystemExit(1)
+
+    assert_no_ech_conflicts(final_config, "标准版")
 
     # 可选：实测改写 SNI 的规则，补 verifyHost（#745 起 sni 不再隐式关闭证书校验）。
     # 只在干净网络下可信；失败条目保持原样，不写入未经证实的结果。
@@ -161,6 +217,7 @@ def main():
         # DNS 整体不可用时不中断构建：第二份产物退化为与第一份相同的内容
         logger.warning(f"Trusted-DNS resolution failed, DNS variant falls back: {e}")
 
+    assert_no_ech_conflicts(dns_config, "DNS 版")
     MemoryConfig("Memory", "Final Sorted (DNS)", dns_config).save(final_config_dns_path)
 
 

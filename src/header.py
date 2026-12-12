@@ -16,6 +16,7 @@ __all__ = [
     "final_config_dns_path",
     "final_config_path",
     "manual_path",
+    "sheas_excluded_domains_path",
     "skip_IPv6",
     "verify_host_probe_concurrency",
     "verify_host_probe_timeout",
@@ -82,6 +83,12 @@ excluded_domains_path = abspath(
 )
 
 manual_path = abspath(join(dirname(__file__), "..", "assets", "manual_config.json5"))
+
+# 只作用于 Sheas Cealer 层的临时排除名单（不影响官方/8odream 的同名键）。
+# 用于上游给出失效 IP 时先摘掉对应规则，等上游修复后再删除条目。
+sheas_excluded_domains_path = abspath(
+    join(dirname(__file__), "..", "assets", "sheas_excluded_domains.json5")
+)
 
 final_config_path = abspath(
     join(dirname(__file__), "..", "assets", "final_config.json")

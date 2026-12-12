@@ -1,7 +1,8 @@
 import asyncio
 import re
 import ssl
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
+from copy import deepcopy
 from fnmatch import fnmatchcase
 from ipaddress import ip_address
 from logging import Logger
@@ -18,9 +19,12 @@ from header import JSON5Object, JSONValue, dns_query_timeout, skip_IPv6
 
 __all__ = [
     "collect_resolvable_domains",
+    "find_ech_preset_ip_conflicts",
     "fix_json5_invalid_escapes",
     "is_ipv6_address",
+    "match_preset_key",
     "query_dns_records_async",
+    "reconcile_ech_preset_ips",
     "resolve_pre_set_ip_list",
     "show_raw_text_for_debugging",
     "sort_json_object",
@@ -218,6 +222,140 @@ def _matches_pattern(domain: str, pattern: str) -> bool:
     except re.error:
         pass
     return fnmatchcase(domain, pattern)
+
+
+def _representative_host(pattern: str) -> str | None:
+    """从一个域名键里取一个可用于匹配的具体主机名。
+
+    只处理精确键、普通的 `*domain` / `*.domain`，以及 `^(.+\\.)?domain$`
+    这类常见正则；无法确定具体主机（中间通配、复杂正则）时返回 None。
+    """
+    text = str(pattern).strip()
+    if not text:
+        return None
+    if text.startswith("^"):
+        text = re.sub(r"^\^\(.*?\)\?", "", text)
+        text = text.removeprefix("^").removesuffix("$")
+        text = text.replace("\\.", ".").replace("\\-", "-")
+        if any(ch in text for ch in "[]()|?+\\{}"):
+            return None
+    text = text.lstrip("*").lstrip(".")
+    if not text or "*" in text:
+        return None
+    return text
+
+
+def match_preset_key(preset: Mapping, host: str) -> str | None:
+    """按 dev-sidecar 的优先级找出 `preSetIpList` 里对该主机生效的键。
+
+    顺序与 `mitmproxy/src/utils/util.match.js` 一致：精确键 → `*.host` / `*host`
+    快速匹配 → 正则/glob 列表（按配置里的先后顺序）。
+    """
+    if host in preset:
+        return host
+    for fast_key in (f"*.{host}", f"*{host}"):
+        if fast_key in preset:
+            return fast_key
+    for key in preset:
+        if key in (f"*.{host}", f"*{host}"):
+            continue
+        try:
+            regex = (
+                re.compile(str(key))
+                if str(key).startswith("^")
+                else re.compile("^" + re.escape(str(key)).replace(r"\*", ".*") + "$")
+            )
+        except re.error:
+            continue
+        if regex.match(host):
+            return str(key)
+    return None
+
+
+def reconcile_ech_preset_ips(source: ExtendedDict, official: ExtendedDict) -> int:
+    """让官方配置决定 ECH 域名的预设 IP，避免上游把可靠 IP 覆盖掉。
+
+    背景：上游（Sheas Cealer 等）按 hosts 工具的用法给出 IP，可能早已失效，也不适配
+    dev-sidecar 的 ECH 策略。dev-sidecar 的 `matchHostname` 会让精确键和 `*.domain`
+    优先于官方的正则键（如 `^(.+\\.)?x\\.com$`），于是上游的旧 IP 会盖掉官方 IP。
+
+    处理规则（只改 `source`，官方配置与 manual 不受影响）：
+    - 键与官方生效键同名：用官方的值整体替换，丢掉上游追加的 IP；
+    - 键是精确主机名或 `*.host` / `*host` 快速匹配键，且优先级高于官方键：删除该键，
+      让官方键接管；
+    - 其它情况：保留，交给正常合并。
+
+    Returns:
+        int: 实际调整的键数量
+    """
+    src_preset = source.get("server", {}).get("preSetIpList")
+    official_server = official.get("server", {})
+    off_preset = official_server.get("preSetIpList")
+    # 只有同时位于 ech.preSetIpDomains 的 ECH 域名才会在运行时使用预设 IP；
+    # 其它 ECH 域名一律走 ECH 专用 DNS，不受上游 preSetIpList 影响。
+    ech = official_server.get("dns", {}).get("ech", {}).get("preSetIpDomains")
+    if not isinstance(src_preset, MutableMapping):
+        return 0
+    if not isinstance(off_preset, Mapping) or not isinstance(ech, Sequence):
+        return 0
+
+    changed = 0
+    for key in list(src_preset):
+        host = _representative_host(str(key))
+        if host is None:
+            continue
+        if not any(_matches_pattern(host, str(pattern)) for pattern in ech):
+            continue
+        official_key = match_preset_key(off_preset, host)
+        if official_key is None:
+            continue
+
+        if str(key) == official_key:
+            official_value = off_preset[official_key]
+            if dict(src_preset[key] or {}) != dict(official_value or {}):
+                src_preset[key] = deepcopy(official_value)
+                changed += 1
+        elif str(key) == host or str(key) in (f"*.{host}", f"*{host}"):
+            del src_preset[key]
+            changed += 1
+    return changed
+
+
+def find_ech_preset_ip_conflicts(
+    config: ExtendedDict, official: ExtendedDict
+) -> list[tuple[str, str, str | None, str | None]]:
+    """检查 ECH 域名最终生效的预设 IP 是否与官方配置一致。
+
+    只报告「权威层提供了 IP、但最终生效的不是它」的情况；权威层没有预设 IP 的域名
+    允许上游补充。返回 (ECH 域名规则, 代表主机, 最终生效键, 权威生效键)。
+    """
+    final_preset = config.get("server", {}).get("preSetIpList")
+    official_server = official.get("server", {})
+    off_preset = official_server.get("preSetIpList")
+    # 只检查运行时真正会用预设 IP 的 ECH 域名（ech.preSetIpDomains）。
+    ech = official_server.get("dns", {}).get("ech", {}).get("preSetIpDomains")
+    if not isinstance(final_preset, Mapping):
+        return []
+    if not isinstance(off_preset, Mapping) or not isinstance(ech, Sequence):
+        return []
+
+    conflicts: list[tuple[str, str, str | None, str | None]] = []
+    seen: set[str] = set()
+    for pattern in ech:
+        host = _representative_host(str(pattern))
+        if host is None or host in seen:
+            continue
+        seen.add(host)
+        official_key = match_preset_key(off_preset, host)
+        if official_key is None:
+            continue
+        final_key = match_preset_key(final_preset, host)
+        if final_key is not None and dict(final_preset[final_key] or {}) == dict(
+            off_preset[official_key] or {}
+        ):
+            continue
+        conflicts.append((str(pattern), host, final_key, official_key))
+    return conflicts
 
 
 async def resolve_pre_set_ip_list(
