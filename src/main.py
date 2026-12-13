@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import logging
+from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
@@ -24,6 +25,7 @@ from header import (
     xget_config_path,
 )
 from utils import (
+    fetch_shared_ech,
     find_ech_preset_ip_conflicts,
     reconcile_ech_preset_ips,
     resolve_pre_set_ip_list,
@@ -37,6 +39,66 @@ logger = logging.getLogger(__name__)
 # 在 GitHub Actions 节点上一直拉取失败，而失败被下面的回退静默吞掉 —— 症状是"只由官方配置提供"
 # 的字段（help 帮助中心内容最典型）永久冻结在最后一次成功拉取的状态，工作流却仍然 success。
 OFFICIAL_CONFIG_PATH = "Blue-Frontier/dev-sidecar-config/raw/main/remote_config.json5"
+
+
+def _ech_dns_candidates(config: ExtendedDict) -> list[str]:
+    """ECH 共享配置的查询目标：配置里的 ech.dns 优先，其后是可信 DoH。
+
+    只返回加密 DNS；明文 UDP/TCP 的 HTTPS(65) 记录可能被污染，不能用来
+    决定 ECH 公钥。
+    """
+    dns = config.get("server", {}).get("dns", {})
+    ech = dns.get("ech", {}) if isinstance(dns, Mapping) else {}
+    providers = dns.get("providers", {}) if isinstance(dns, Mapping) else {}
+    servers: list[str] = []
+    provider_name = ech.get("dns") if isinstance(ech, Mapping) else None
+    if provider_name and isinstance(providers, Mapping):
+        provider = providers.get(provider_name, {})
+        server = provider.get("server") if isinstance(provider, Mapping) else None
+        if isinstance(server, str) and server.strip():
+            servers.append(server.strip())
+    for server in (
+        "https://cloudflare-dns.com/dns-query",
+        "https://dns.google/dns-query",
+        "https://1.1.1.1/dns-query",
+        "https://9.9.9.9/dns-query",
+        *TRUSTED_DNS_SERVERS,
+    ):
+        if not str(server).lower().startswith(("https://", "tls://")):
+            continue
+        if server not in servers:
+            servers.append(server)
+    return servers
+
+
+def _refresh_shared_ech(config: ExtendedDict) -> None:
+    """刷新 server.dns.ech.sharedConfig，失败时保留原值。
+
+    Cloudflare 会轮换共享 ECHConfigList，官方配置里的值只是快照。这里在每次
+    生成时尝试一次；查询不稳定或网络被重置时只记警告，不阻断构建。
+    """
+    ech = config.get("server", {}).get("dns", {}).get("ech", {})
+    if not isinstance(ech, MutableMapping):
+        logger.warning("ECH sharedConfig 刷新跳过：server.dns.ech 不是对象")
+        return
+    public_name = str(ech.get("publicName") or "").strip()
+    if not public_name:
+        logger.warning("ECH sharedConfig 刷新跳过：未配置 publicName")
+        return
+    value, source = asyncio.run(
+        fetch_shared_ech(public_name, _ech_dns_candidates(config))
+    )
+    if value:
+        ech["sharedConfig"] = value
+        logger.info(
+            f"ECH sharedConfig 已刷新：public_name={public_name}, "
+            f"source={source}, bytes={len(value)}"
+        )
+    else:
+        logger.warning(
+            f"ECH sharedConfig 刷新失败：{public_name} 的 HTTPS 记录"
+            f"在所有 DNS 上都没有可用 ech 参数，保留原值"
+        )
 
 
 def main():
@@ -170,6 +232,10 @@ def main():
             raise SystemExit(1)
 
     assert_no_ech_conflicts(final_config, "标准版")
+
+    # 刷新共享 ECH 配置。Cloudflare 会轮换它，官方配置里的值只是快照；
+    # 查询失败时保留原值，不阻断构建。Android 内核在 ECH 被拒时还会再刷新一次。
+    _refresh_shared_ech(final_config)
 
     # 可选：实测改写 SNI 的规则，补 verifyHost（#745 起 sni 不再隐式关闭证书校验）。
     # 只在干净网络下可信；失败条目保持原样，不写入未经证实的结果。
