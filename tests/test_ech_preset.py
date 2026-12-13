@@ -66,6 +66,15 @@ class EchPresetTest(unittest.TestCase):
             "^bar\\.example$|^foo[0-9]+\\.x\\.com$", source["server"]["preSetIpList"]
         )
 
+    def test_reconcile_keeps_youtube_alternation_regex(self):
+        # The exact example from the Copilot comment: the | guard keeps it.
+        source = _cfg({"^youtube\\.com$|^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn(
+            "^youtube\\.com$|^foo[0-9]+\\.x\\.com$", source["server"]["preSetIpList"]
+        )
+
     def test_reconcile_keeps_null_disabled_key(self):
         source = _cfg({"x.com": None})
         official = _cfg(X_OFFICIAL, X_ECH)

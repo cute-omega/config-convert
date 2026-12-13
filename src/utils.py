@@ -320,6 +320,7 @@ def _looks_like_ech_subdomain_key(key: str, ech: Sequence) -> str | None:
         base = _representative_host(str(pattern))
         if base is None:
             continue
+        # 只有单分支键会走到这里；含 | 的键已在上面返回 None。
         if text == base or text.endswith(f".{base}"):
             return base
     return None
