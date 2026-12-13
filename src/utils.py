@@ -307,8 +307,15 @@ def _looks_like_ech_subdomain_key(key: str, ech: Sequence) -> str | None:
     例：`^foo[0-9]+\\.x\\.com$` 归一化后以 `.x.com` 结尾，返回 `x.com`。
     只认「点号 + ECH 基域名」的结尾，避免把 `notx.com` 或
     `^.*(youtube|x)\\.com$` 这类宽泛正则误删。
+
+    含 `|` 的多分支正则直接跳过：其中一个分支可能属于别的域名，按后缀删除会
+    连带丢掉那条规则；这类键保留，由 `find_ech_preset_ip_conflicts` 在最终
+    配置上检查是否真的覆盖了 ECH 域名。
     """
-    text = str(key).strip().rstrip("$").replace("\\.", ".").replace("\\-", "-")
+    text = str(key).strip()
+    if "|" in text:
+        return None
+    text = text.rstrip("$").replace("\\.", ".").replace("\\-", "-")
     for pattern in ech:
         base = _representative_host(str(pattern))
         if base is None:

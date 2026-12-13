@@ -56,6 +56,16 @@ class EchPresetTest(unittest.TestCase):
         self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
         self.assertIn("^.*(youtube|x)\\.com$", source["server"]["preSetIpList"])
 
+    def test_reconcile_keeps_alternation_regex(self):
+        # Copilot on PR #97: a multi-branch regex whose last branch ends in
+        # .x.com must not be deleted, or the other branch loses its preset.
+        source = _cfg({"^bar\\.example$|^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn(
+            "^bar\\.example$|^foo[0-9]+\\.x\\.com$", source["server"]["preSetIpList"]
+        )
+
     def test_reconcile_keeps_null_disabled_key(self):
         source = _cfg({"x.com": None})
         official = _cfg(X_OFFICIAL, X_ECH)
