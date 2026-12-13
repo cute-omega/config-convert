@@ -245,29 +245,72 @@ def _representative_host(pattern: str) -> str | None:
     return text
 
 
+def _compile_preset_pattern(pattern: str) -> re.Pattern[str] | None:
+    """把 `preSetIpList` 的键（精确 / glob / 正则）编译成匹配器。
+
+    dev-sidecar 的 `domainMapRegexply` 对以 `^` 开头的键按正则处理，其余含 `*`
+    的键按 glob 处理（`*` → `.*`），精确键按原样匹配。这里保持一致。
+    """
+    text = str(pattern)
+    if text.startswith("."):
+        text = f"*{text}"
+    try:
+        if text.startswith("^"):
+            return re.compile(text)
+        return re.compile("^" + re.escape(text).replace(r"\*", ".*") + "$")
+    except re.error:
+        return None
+
+
+def _matches_ech_pattern(host: str, pattern: str) -> bool:
+    """严格判断主机名是否被某个 ECH 域名规则覆盖（精确 / glob / 正则）。"""
+    regex = _compile_preset_pattern(pattern)
+    return regex is not None and regex.match(host) is not None
+
+
+def _ech_probe_hosts(ech: Sequence) -> list[tuple[str, str]]:
+    """为 ECH 规则生成用于检查的主机名（含子域探针）。
+
+    只对本身覆盖子域的规则补 `www.` / `api.` / `foo.` 探针；精确域名只检查自身。
+    """
+    probes: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for pattern in ech:
+        base = _representative_host(str(pattern))
+        if base is None:
+            continue
+        hosts = [base]
+        if _matches_ech_pattern(f"foo.{base}", str(pattern)):
+            hosts.extend([f"www.{base}", f"api.{base}", f"foo.{base}"])
+        for host in hosts:
+            if host in seen:
+                continue
+            seen.add(host)
+            probes.append((str(pattern), host))
+    return probes
+
+
 def match_preset_key(preset: Mapping, host: str) -> str | None:
     """按 dev-sidecar 的优先级找出 `preSetIpList` 里对该主机生效的键。
 
     顺序与 `mitmproxy/src/utils/util.match.js` 一致：精确键 → `*.host` / `*host`
     快速匹配 → 正则/glob 列表（按配置里的先后顺序）。
+
+    值为 `null` 的键在运行时会被 `matchHostname` 跳过，这里也必须跳过，
+    否则会把「已禁用」的键误判成生效键，阻断后面的有效回退。
     """
-    if host in preset:
+    if host in preset and preset[host] is not None:
         return host
     for fast_key in (f"*.{host}", f"*{host}"):
-        if fast_key in preset:
+        if fast_key in preset and preset[fast_key] is not None:
             return fast_key
     for key in preset:
         if key in (f"*.{host}", f"*{host}"):
             continue
-        try:
-            regex = (
-                re.compile(str(key))
-                if str(key).startswith("^")
-                else re.compile("^" + re.escape(str(key)).replace(r"\*", ".*") + "$")
-            )
-        except re.error:
+        if preset[key] is None:
             continue
-        if regex.match(host):
+        regex = _compile_preset_pattern(str(key))
+        if regex is not None and regex.match(host):
             return str(key)
     return None
 
@@ -280,10 +323,11 @@ def reconcile_ech_preset_ips(source: ExtendedDict, official: ExtendedDict) -> in
     优先于官方的正则键（如 `^(.+\\.)?x\\.com$`），于是上游的旧 IP 会盖掉官方 IP。
 
     处理规则（只改 `source`，官方配置与 manual 不受影响）：
+    - 值为 `null` 的键是显式禁用，运行时不会命中，原样保留；
     - 键与官方生效键同名：用官方的值整体替换，丢掉上游追加的 IP；
-    - 键是精确主机名或 `*.host` / `*host` 快速匹配键，且优先级高于官方键：删除该键，
-      让官方键接管；
-    - 其它情况：保留，交给正常合并。
+    - 键的代表主机属于 ECH 域名、但不是官方生效键：删除该键，让官方键接管。
+      这条同时覆盖精确键、`*.host`/`*host` 快速键，以及 `^foo\\.x\\.com$`
+      这类会抢先匹配 ECH 子域名的上游正则键。
 
     Returns:
         int: 实际调整的键数量
@@ -301,10 +345,12 @@ def reconcile_ech_preset_ips(source: ExtendedDict, official: ExtendedDict) -> in
 
     changed = 0
     for key in list(src_preset):
+        if src_preset[key] is None:
+            continue
         host = _representative_host(str(key))
         if host is None:
             continue
-        if not any(_matches_pattern(host, str(pattern)) for pattern in ech):
+        if not any(_matches_ech_pattern(host, str(pattern)) for pattern in ech):
             continue
         official_key = match_preset_key(off_preset, host)
         if official_key is None:
@@ -315,7 +361,7 @@ def reconcile_ech_preset_ips(source: ExtendedDict, official: ExtendedDict) -> in
             if dict(src_preset[key] or {}) != dict(official_value or {}):
                 src_preset[key] = deepcopy(official_value)
                 changed += 1
-        elif str(key) == host or str(key) in (f"*.{host}", f"*{host}"):
+        else:
             del src_preset[key]
             changed += 1
     return changed
@@ -326,8 +372,11 @@ def find_ech_preset_ip_conflicts(
 ) -> list[tuple[str, str, str | None, str | None]]:
     """检查 ECH 域名最终生效的预设 IP 是否与官方配置一致。
 
+    检查范围包括 ECH 规则的基域名和子域探针，以及最终配置里所有代表主机属于
+    ECH 的键，因此 `^foo\\.x\\.com$` 这类上游正则不会漏掉。
+
     只报告「权威层提供了 IP、但最终生效的不是它」的情况；权威层没有预设 IP 的域名
-    允许上游补充。返回 (ECH 域名规则, 代表主机, 最终生效键, 权威生效键)。
+    允许上游补充。返回 (ECH 域名规则, 主机名, 最终生效键, 权威生效键)。
     """
     final_preset = config.get("server", {}).get("preSetIpList")
     official_server = official.get("server", {})
@@ -339,13 +388,21 @@ def find_ech_preset_ip_conflicts(
     if not isinstance(off_preset, Mapping) or not isinstance(ech, Sequence):
         return []
 
-    conflicts: list[tuple[str, str, str | None, str | None]] = []
-    seen: set[str] = set()
-    for pattern in ech:
-        host = _representative_host(str(pattern))
-        if host is None or host in seen:
+    hosts: dict[str, str] = {}
+    for pattern, host in _ech_probe_hosts(ech):
+        hosts.setdefault(host, pattern)
+    # 最终配置里可能还有别的子域键（如 ^bar\.x\.com$），一并纳入检查。
+    for key in final_preset:
+        host = _representative_host(str(key))
+        if host is None or host in hosts:
             continue
-        seen.add(host)
+        for pattern in ech:
+            if _matches_ech_pattern(host, str(pattern)):
+                hosts[host] = str(pattern)
+                break
+
+    conflicts: list[tuple[str, str, str | None, str | None]] = []
+    for host, pattern in hosts.items():
         official_key = match_preset_key(off_preset, host)
         if official_key is None:
             continue
@@ -354,8 +411,9 @@ def find_ech_preset_ip_conflicts(
             off_preset[official_key] or {}
         ):
             continue
-        conflicts.append((str(pattern), host, final_key, official_key))
+        conflicts.append((pattern, host, final_key, official_key))
     return conflicts
+
 
 
 async def resolve_pre_set_ip_list(

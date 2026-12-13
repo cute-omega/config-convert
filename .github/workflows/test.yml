@@ -40,6 +40,9 @@ jobs:
       - name: Run config converting script in debug mode
         run: python src/main.py --debug --dns
 
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
       - name: Upload generated config to check
         uses: actions/upload-artifact@v4.4.0
         with:
