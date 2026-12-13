@@ -32,16 +32,37 @@ class EchSharedTest(unittest.TestCase):
 
     def test_fetch_shared_ech_uses_first_valid_answer(self):
         async def fake(domain, record_type, nameserver, timeout=5.0):
-            if nameserver == "first":
+            if nameserver == "https://first/dns-query":
                 return []
             return [f'1 . ech="{ECH}"']
 
         with patch("utils.query_dns_records_async", fake):
             value, source = asyncio.run(
-                fetch_shared_ech("cloudflare-ech.com", ["first", "second"])
+                fetch_shared_ech(
+                    "cloudflare-ech.com",
+                    ["https://first/dns-query", "https://second/dns-query"],
+                )
             )
         self.assertEqual(value, ECH)
-        self.assertEqual(source, "second")
+        self.assertEqual(source, "https://second/dns-query")
+
+    def test_fetch_shared_ech_skips_plain_dns(self):
+        calls: list[str] = []
+
+        async def fake(domain, record_type, nameserver, timeout=5.0):
+            calls.append(nameserver)
+            return [f'1 . ech="{ECH}"']
+
+        with patch("utils.query_dns_records_async", fake):
+            value, source = asyncio.run(
+                fetch_shared_ech(
+                    "cloudflare-ech.com",
+                    ["1.1.1.1", "https://dns.example/dns-query"],
+                )
+            )
+        self.assertEqual(value, ECH)
+        self.assertEqual(source, "https://dns.example/dns-query")
+        self.assertEqual(calls, ["https://dns.example/dns-query"])
 
     def test_fetch_shared_ech_all_fail(self):
         async def fail(domain, record_type, nameserver, timeout=5.0):
@@ -49,7 +70,10 @@ class EchSharedTest(unittest.TestCase):
 
         with patch("utils.query_dns_records_async", fail):
             value, source = asyncio.run(
-                fetch_shared_ech("cloudflare-ech.com", ["first", "second"])
+                fetch_shared_ech(
+                    "cloudflare-ech.com",
+                    ["https://first/dns-query", "https://second/dns-query"],
+                )
             )
         self.assertIsNone(value)
         self.assertIsNone(source)

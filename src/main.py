@@ -42,7 +42,11 @@ OFFICIAL_CONFIG_PATH = "Blue-Frontier/dev-sidecar-config/raw/main/remote_config.
 
 
 def _ech_dns_candidates(config: ExtendedDict) -> list[str]:
-    """ECH 共享配置的查询目标：配置里的 ech.dns 优先，其后是可信 DoH。"""
+    """ECH 共享配置的查询目标：配置里的 ech.dns 优先，其后是可信 DoH。
+
+    只返回加密 DNS；明文 UDP/TCP 的 HTTPS(65) 记录可能被污染，不能用来
+    决定 ECH 公钥。
+    """
     dns = config.get("server", {}).get("dns", {})
     ech = dns.get("ech", {}) if isinstance(dns, Mapping) else {}
     providers = dns.get("providers", {}) if isinstance(dns, Mapping) else {}
@@ -53,7 +57,15 @@ def _ech_dns_candidates(config: ExtendedDict) -> list[str]:
         server = provider.get("server") if isinstance(provider, Mapping) else None
         if isinstance(server, str) and server.strip():
             servers.append(server.strip())
-    for server in TRUSTED_DNS_SERVERS:
+    for server in (
+        "https://cloudflare-dns.com/dns-query",
+        "https://dns.google/dns-query",
+        "https://1.1.1.1/dns-query",
+        "https://9.9.9.9/dns-query",
+        *TRUSTED_DNS_SERVERS,
+    ):
+        if not str(server).lower().startswith(("https://", "tls://")):
+            continue
         if server not in servers:
             servers.append(server)
     return servers

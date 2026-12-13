@@ -230,8 +230,16 @@ async def fetch_shared_ech(
     Cloudflare 的共享 ECHConfigList 会轮换，且部分网络会重置到加密 DNS 的
     TLS；这里把配置里的 ECH DNS 和可信 DoH 一起并发查询，取第一个有效结果。
     全部失败时返回 (None, None)，由调用方保留原值，不阻断构建。
+
+    只接受加密 DNS（`https://` / `tls://`）：明文 UDP/TCP 的 HTTPS(65)
+    记录可能被污染，不能用来决定 ECH 公钥。
     """
-    if not public_name or not nameservers:
+    encrypted = [
+        str(nameserver)
+        for nameserver in nameservers
+        if str(nameserver).lower().startswith(("https://", "tls://"))
+    ]
+    if not public_name or not encrypted:
         return None, None
 
     async def query(nameserver: str):
@@ -248,10 +256,10 @@ async def fetch_shared_ech(
         return None
 
     results = await asyncio.gather(
-        *(query(nameserver) for nameserver in nameservers),
+        *(query(nameserver) for nameserver in encrypted),
         return_exceptions=True,
     )
-    for nameserver, result in zip(nameservers, results):
+    for nameserver, result in zip(encrypted, results):
         if isinstance(result, str) and result:
             return result, nameserver
     return None, None
