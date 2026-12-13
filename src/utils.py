@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import re
 import ssl
 from collections.abc import Mapping, MutableMapping, Sequence
@@ -19,6 +20,8 @@ from header import JSON5Object, JSONValue, dns_query_timeout, skip_IPv6
 
 __all__ = [
     "collect_resolvable_domains",
+    "extract_ech_from_https_text",
+    "fetch_shared_ech",
     "find_ech_preset_ip_conflicts",
     "fix_json5_invalid_escapes",
     "is_ipv6_address",
@@ -192,6 +195,67 @@ async def query_dns_records_async(
             for rr in rrset:
                 results.append(rr.to_text())
     return results
+
+
+# HTTPS/SVCB 的 presentation 格式里 ech 参数形如 ech="AEX+..."。
+_ECH_PARAM_RE = re.compile(r'ech\s*=\s*"([A-Za-z0-9+/=]+)"', re.IGNORECASE)
+
+
+def extract_ech_from_https_text(text: str) -> str | None:
+    """从 HTTPS(65) 记录的 presentation 文本里取 ech 参数。
+
+    只接受能按 Base64 解码的非空值；格式不对时返回 None，调用方继续尝试
+    其它 DNS 或保留旧值。
+    """
+    match = _ECH_PARAM_RE.search(str(text))
+    if match is None:
+        return None
+    value = match.group(1)
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    return value
+
+
+async def fetch_shared_ech(
+    public_name: str,
+    nameservers: Sequence[str],
+    timeout: float = dns_query_timeout,
+) -> tuple[str | None, str | None]:
+    """并发查询 shared ECH 配置，返回 (Base64 值, 命中的 DNS)。
+
+    Cloudflare 的共享 ECHConfigList 会轮换，且部分网络会重置到加密 DNS 的
+    TLS；这里把配置里的 ECH DNS 和可信 DoH 一起并发查询，取第一个有效结果。
+    全部失败时返回 (None, None)，由调用方保留原值，不阻断构建。
+    """
+    if not public_name or not nameservers:
+        return None, None
+
+    async def query(nameserver: str):
+        try:
+            records = await query_dns_records_async(
+                public_name, "HTTPS", nameserver, timeout=timeout
+            )
+        except Exception:
+            return None
+        for text in records:
+            value = extract_ech_from_https_text(text)
+            if value is not None:
+                return value
+        return None
+
+    results = await asyncio.gather(
+        *(query(nameserver) for nameserver in nameservers),
+        return_exceptions=True,
+    )
+    for nameserver, result in zip(nameservers, results):
+        if isinstance(result, str) and result:
+            return result, nameserver
+    return None, None
+
 
 
 # 可作为 DNS 查询目标的主机名（排除通配符、正则规则等非域名键）

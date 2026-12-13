@@ -66,6 +66,18 @@ Cloudflare `172.67.172.22`；本机访问 x.com 时 ECH 握手打到不支持共
 不要把 `*twitter.com`、`*twimg.com` 加进这个列表：它们和官方预设 IP 同名，全局删除会把官方的
 `172.67.172.22` 一起删掉。这两个域名的 Fastly IP 由上面的 ECH 对齐逻辑剔除，官方预设保留。
 
+#### 共享 ECH 配置的自动刷新
+
+`server.dns.ech.sharedConfig` 是 Cloudflare 共享 ECHConfigList 的快照，Cloudflare 会轮换它。
+每次生成配置时，脚本都会用 `server.dns.ech.dns`（默认 `cf-DoH`）和内置的可信 DoH 并发查询
+`server.dns.ech.publicName` 的 HTTPS(65) 记录，取 `ech=` 参数写回 `sharedConfig`。
+
+- 查询成功：更新为当前值；
+- 查询失败或网络被重置：保留原值并记一条警告，不阻断构建；
+- 这个值只是启动兜底：Android 内核在 ECH 被拒时会再查一次并重试，桌面内核按 TTL 实时查询。
+
+因此不需要额外的命令行开关。
+
 传 `--dns` 时，脚本**在标准版之外再**产出一份 **DNS 版**：把结果深拷贝一份，用可信 DNS（`header.TRUSTED_DNS_SERVERS`，
 默认 Cloudflare / Google / Quad9 及两个 DoH）并发解析 `server.intercepts` 中可解析的域名
 （跳过 `*.x.com`、`^/Homebrew/.*$` 这类通配符与正则键），把得到的 IP 补进 `server.preSetIpList`。
