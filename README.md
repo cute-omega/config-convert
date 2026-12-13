@@ -113,6 +113,15 @@ python3 src/main.py
 pyright         # 未全局安装可用 npx pyright；Pylance/VSCode 会自动读取该配置
 ```
 
+### 单元测试
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+`tests/test_ech_preset.py` 覆盖 ECH 预设 IP 的两个回归点：值为 `null` 的禁用键必须被
+`match_preset_key` 跳过；`^foo\.x\.com$` 这类上游正则不能覆盖 ECH 子域名的官方预设 IP。
+
 ## 开发
 
 请Fork dev分支，更新也请向dev分支发PR。
