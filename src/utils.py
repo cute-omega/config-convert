@@ -271,7 +271,8 @@ def _matches_ech_pattern(host: str, pattern: str) -> bool:
 def _ech_probe_hosts(ech: Sequence) -> list[tuple[str, str]]:
     """为 ECH 规则生成用于检查的主机名（含子域探针）。
 
-    只对本身覆盖子域的规则补 `www.` / `api.` / `foo.` 探针；精确域名只检查自身。
+    只对本身覆盖子域的规则补探针；精确域名只检查自身。数字后缀（`foo1` /
+    `foo123`）用于覆盖 `^foo[0-9]+\\.x\\.com$` 这类无法提取单一代表主机的正则。
     """
     probes: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -281,13 +282,40 @@ def _ech_probe_hosts(ech: Sequence) -> list[tuple[str, str]]:
             continue
         hosts = [base]
         if _matches_ech_pattern(f"foo.{base}", str(pattern)):
-            hosts.extend([f"www.{base}", f"api.{base}", f"foo.{base}"])
+            hosts.extend(
+                [
+                    f"www.{base}",
+                    f"api.{base}",
+                    f"foo.{base}",
+                    f"foo1.{base}",
+                    f"foo123.{base}",
+                    f"www1.{base}",
+                    f"api1.{base}",
+                ]
+            )
         for host in hosts:
             if host in seen:
                 continue
             seen.add(host)
             probes.append((str(pattern), host))
     return probes
+
+
+def _looks_like_ech_subdomain_key(key: str, ech: Sequence) -> str | None:
+    """判断一个无法提取代表主机的键是否看起来指向 ECH 域名的子域。
+
+    例：`^foo[0-9]+\\.x\\.com$` 归一化后以 `.x.com` 结尾，返回 `x.com`。
+    只认「点号 + ECH 基域名」的结尾，避免把 `notx.com` 或
+    `^.*(youtube|x)\\.com$` 这类宽泛正则误删。
+    """
+    text = str(key).strip().rstrip("$").replace("\\.", ".").replace("\\-", "-")
+    for pattern in ech:
+        base = _representative_host(str(pattern))
+        if base is None:
+            continue
+        if text == base or text.endswith(f".{base}"):
+            return base
+    return None
 
 
 def match_preset_key(preset: Mapping, host: str) -> str | None:
@@ -348,6 +376,10 @@ def reconcile_ech_preset_ips(source: ExtendedDict, official: ExtendedDict) -> in
         if src_preset[key] is None:
             continue
         host = _representative_host(str(key))
+        if host is None:
+            # 无法提取单一主机，但键本身以 `.x.com` 这类 ECH 子域结尾：
+            # 例如 ^foo[0-9]+\.x\.com$。按基域名判断它是否会覆盖 ECH 域名。
+            host = _looks_like_ech_subdomain_key(str(key), ech)
         if host is None:
             continue
         if not any(_matches_ech_pattern(host, str(pattern)) for pattern in ech):

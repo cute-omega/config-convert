@@ -40,6 +40,22 @@ class EchPresetTest(unittest.TestCase):
         self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
         self.assertEqual(source["server"]["preSetIpList"], {})
 
+    def test_reconcile_removes_numeric_regex_subdomain(self):
+        # Copilot on PR #96: this regex has no single representative host, but it
+        # still matches foo123.x.com and must not be left in the upstream layer.
+        source = _cfg({"^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
+        self.assertEqual(source["server"]["preSetIpList"], {})
+
+    def test_reconcile_keeps_broad_regex(self):
+        # A regex that also covers unrelated sites is not deleted just because
+        # it can match x.com; the conflict checker still guards the final table.
+        source = _cfg({"^.*(youtube|x)\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn("^.*(youtube|x)\\.com$", source["server"]["preSetIpList"])
+
     def test_reconcile_keeps_null_disabled_key(self):
         source = _cfg({"x.com": None})
         official = _cfg(X_OFFICIAL, X_ECH)
@@ -64,6 +80,18 @@ class EchPresetTest(unittest.TestCase):
         self.assertTrue(
             any(
                 host == "foo.x.com" and final_key == "^foo\\.x\\.com$"
+                for _, host, final_key, _ in conflicts
+            )
+        )
+
+    def test_conflict_detects_numeric_regex_subdomain(self):
+        final = _cfg({"^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}, **X_OFFICIAL})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        conflicts = find_ech_preset_ip_conflicts(final, official)
+        self.assertTrue(
+            any(
+                host in ("foo1.x.com", "foo123.x.com")
+                and final_key == "^foo[0-9]+\\.x\\.com$"
                 for _, host, final_key, _ in conflicts
             )
         )
