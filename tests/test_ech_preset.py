@@ -48,6 +48,13 @@ class EchPresetTest(unittest.TestCase):
         self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
         self.assertEqual(source["server"]["preSetIpList"], {})
 
+    def test_reconcile_removes_character_class_pipe(self):
+        # 字符类里的 | 是普通字符，不是多分支；键仍然指向 ECH 子域。
+        source = _cfg({"^foo[a|b][0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
+        self.assertEqual(source["server"]["preSetIpList"], {})
+
     def test_reconcile_keeps_broad_regex(self):
         # 同时覆盖无关站点的正则不能因为能匹配 x.com 就被删除；
         # 最终冲突检查会兜底。

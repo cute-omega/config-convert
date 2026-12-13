@@ -301,6 +301,32 @@ def _ech_probe_hosts(ech: Sequence) -> list[tuple[str, str]]:
     return probes
 
 
+def _has_alternation(text: str) -> bool:
+    """判断正则里是否有字符类之外的 `|`。
+
+    `[a|b]` 里的 `|` 是普通字符，不是多分支；只有字符类之外的 `|` 才表示
+    另一条分支。简单扫描即可，不需要完整正则解析。
+    """
+    in_class = False
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == "[":
+            in_class = True
+            continue
+        if ch == "]":
+            in_class = False
+            continue
+        if ch == "|" and not in_class:
+            return True
+    return False
+
+
 def _looks_like_ech_subdomain_key(key: str, ech: Sequence) -> str | None:
     """判断一个无法提取代表主机的键是否看起来指向 ECH 域名的子域。
 
@@ -308,12 +334,12 @@ def _looks_like_ech_subdomain_key(key: str, ech: Sequence) -> str | None:
     只认「点号 + ECH 基域名」的结尾，避免把 `notx.com` 或
     `^.*(youtube|x)\\.com$` 这类宽泛正则误删。
 
-    含 `|` 的多分支正则直接跳过：其中一个分支可能属于别的域名，按后缀删除会
-    连带丢掉那条规则；这类键保留，由 `find_ech_preset_ip_conflicts` 在最终
-    配置上检查是否真的覆盖了 ECH 域名。
+    含字符类之外 `|` 的多分支正则直接跳过：其中一个分支可能属于别的域名，
+    按后缀删除会连带丢掉那条规则；这类键保留，由
+    `find_ech_preset_ip_conflicts` 在最终配置上检查是否真的覆盖了 ECH 域名。
     """
     text = str(key).strip()
-    if "|" in text:
+    if _has_alternation(text):
         return None
     text = text.rstrip("$").replace("\\.", ".").replace("\\-", "-")
     for pattern in ech:
