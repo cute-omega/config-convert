@@ -40,6 +40,58 @@ class EchPresetTest(unittest.TestCase):
         self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
         self.assertEqual(source["server"]["preSetIpList"], {})
 
+    def test_reconcile_removes_numeric_regex_subdomain(self):
+        # Copilot 在 PR #96 指出：这个正则没有单一代表主机，但仍能匹配
+        # foo123.x.com，不能留在上游层。
+        source = _cfg({"^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
+        self.assertEqual(source["server"]["preSetIpList"], {})
+
+    def test_reconcile_removes_character_class_pipe(self):
+        # 字符类里的 | 是普通字符，不是多分支；键仍然指向 ECH 子域。
+        source = _cfg({"^foo[a|b][0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
+        self.assertEqual(source["server"]["preSetIpList"], {})
+
+    def test_reconcile_keeps_broad_regex(self):
+        # 同时覆盖无关站点的正则不能因为能匹配 x.com 就被删除；
+        # 最终冲突检查会兜底。
+        source = _cfg({"^.*(youtube|x)\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn("^.*(youtube|x)\\.com$", source["server"]["preSetIpList"])
+
+    def test_reconcile_keeps_alternation_regex(self):
+        # Copilot 在 PR #97 指出：多分支正则的最后一个分支虽然以 .x.com
+        # 结尾，但不能整体删除，否则另一条分支会丢预设。
+        source = _cfg({"^bar\\.example$|^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn(
+            "^bar\\.example$|^foo[0-9]+\\.x\\.com$", source["server"]["preSetIpList"]
+        )
+
+    def test_reconcile_keeps_subdomain_of_exact_ech(self):
+        # ECH 规则只覆盖 greasyfork.org，不覆盖 foo.greasyfork.org；
+        # 不能仅凭基域名就把子域的预设删掉。
+        source = _cfg({"^foo[0-9]+\\.greasyfork\\.org$": {"151.101.2.146": True}})
+        official = _cfg({"greasyfork.org": {"96.126.98.220": True}}, ["greasyfork.org"])
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn(
+            "^foo[0-9]+\\.greasyfork\\.org$", source["server"]["preSetIpList"]
+        )
+
+    def test_reconcile_keeps_youtube_alternation_regex(self):
+        # Copilot 评论里的原例：| 守卫会让它保留。
+        source = _cfg({"^youtube\\.com$|^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn(
+            "^youtube\\.com$|^foo[0-9]+\\.x\\.com$", source["server"]["preSetIpList"]
+        )
+
     def test_reconcile_keeps_null_disabled_key(self):
         source = _cfg({"x.com": None})
         official = _cfg(X_OFFICIAL, X_ECH)
@@ -64,6 +116,18 @@ class EchPresetTest(unittest.TestCase):
         self.assertTrue(
             any(
                 host == "foo.x.com" and final_key == "^foo\\.x\\.com$"
+                for _, host, final_key, _ in conflicts
+            )
+        )
+
+    def test_conflict_detects_numeric_regex_subdomain(self):
+        final = _cfg({"^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}, **X_OFFICIAL})
+        official = _cfg(X_OFFICIAL, X_ECH)
+        conflicts = find_ech_preset_ip_conflicts(final, official)
+        self.assertTrue(
+            any(
+                host in ("foo1.x.com", "foo123.x.com")
+                and final_key == "^foo[0-9]+\\.x\\.com$"
                 for _, host, final_key, _ in conflicts
             )
         )
