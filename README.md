@@ -60,14 +60,11 @@ Cloudflare `172.67.172.22`；本机访问 x.com 时 ECH 握手打到不支持共
 
 #### 上游规则的临时排除
 
-`assets/sheas_excluded_domains.json5` 只作用于 Sheas Cealer 层，用于在上游修复前先摘掉
-明确的坏规则（不影响官方、8odream 的同名键）。当前排除：
+`assets/excluded_domains.json5` 会按 key 全局删除。当前临时排除 `x.com`、`*.x.com`，
+让官方正则 `^(.+\.)?x\.com$` 的 `172.67.172.22` 接管。上游修复后删除这两行。
 
-- `x.com`、`*.x.com`、`*twitter.com`：上游仍指向 Fastly `151.101.2.146`
-- `*twimg.com`：上游仍指向 Fastly `151.101.0.159`
-
-等 `SpaceTimee/Cealing-Host` 更新这些条目后，删除该文件里的对应行即可。即使上游继续提供
-旧 IP，前面的 ECH 对齐逻辑也会兜底，不会让旧 IP 盖住官方配置。
+不要把 `*twitter.com`、`*twimg.com` 加进这个列表：它们和官方预设 IP 同名，全局删除会把官方的
+`172.67.172.22` 一起删掉。这两个域名的 Fastly IP 由上面的 ECH 对齐逻辑剔除，官方预设保留。
 
 传 `--dns` 时，脚本**在标准版之外再**产出一份 **DNS 版**：把结果深拷贝一份，用可信 DNS（`header.TRUSTED_DNS_SERVERS`，
 默认 Cloudflare / Google / Quad9 及两个 DoH）并发解析 `server.intercepts` 中可解析的域名

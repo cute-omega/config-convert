@@ -21,7 +21,6 @@ from header import (
     final_config_dns_path,
     final_config_path,
     manual_path,
-    sheas_excluded_domains_path,
     xget_config_path,
 )
 from utils import (
@@ -99,15 +98,6 @@ def main():
     sheas_cealer = SheasCealerConfig(
         "SpaceTimee/Cealing-Host/raw/main/Cealing-Host.json", "Sheas Cealer"
     )
-    # 临时排除 Sheas 里已失效的规则（只影响 Sheas 层，官方/8odream 的同名键仍保留）
-    with open(sheas_excluded_domains_path, encoding="utf-8") as f:
-        sheas_excluded_domains: list[str] = load(f)
-    if sheas_excluded_domains:
-        sheas_cealer.config = sheas_cealer.config - sheas_excluded_domains
-        logger.info(
-            "临时排除 Sheas Cealer 规则："
-            + ", ".join(sheas_excluded_domains)
-        )
 
     # 读取 8odream 配置
     _8odream = GithubConfig(
