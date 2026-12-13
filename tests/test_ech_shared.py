@@ -78,6 +78,21 @@ class EchSharedTest(unittest.TestCase):
         self.assertIsNone(value)
         self.assertIsNone(source)
 
+    def test_fetch_shared_ech_times_out(self):
+        async def slow(domain, record_type, nameserver, timeout=5.0):
+            await asyncio.sleep(10)
+
+        with patch("utils.query_dns_records_async", slow):
+            value, source = asyncio.run(
+                fetch_shared_ech(
+                    "cloudflare-ech.com",
+                    ["https://slow/dns-query"],
+                    timeout=0.05,
+                )
+            )
+        self.assertIsNone(value)
+        self.assertIsNone(source)
+
 
 if __name__ == "__main__":
     unittest.main()
