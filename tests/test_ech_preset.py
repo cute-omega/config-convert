@@ -41,24 +41,24 @@ class EchPresetTest(unittest.TestCase):
         self.assertEqual(source["server"]["preSetIpList"], {})
 
     def test_reconcile_removes_numeric_regex_subdomain(self):
-        # Copilot on PR #96: this regex has no single representative host, but it
-        # still matches foo123.x.com and must not be left in the upstream layer.
+        # Copilot 在 PR #96 指出：这个正则没有单一代表主机，但仍能匹配
+        # foo123.x.com，不能留在上游层。
         source = _cfg({"^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
         official = _cfg(X_OFFICIAL, X_ECH)
         self.assertEqual(reconcile_ech_preset_ips(source, official), 1)
         self.assertEqual(source["server"]["preSetIpList"], {})
 
     def test_reconcile_keeps_broad_regex(self):
-        # A regex that also covers unrelated sites is not deleted just because
-        # it can match x.com; the conflict checker still guards the final table.
+        # 同时覆盖无关站点的正则不能因为能匹配 x.com 就被删除；
+        # 最终冲突检查会兜底。
         source = _cfg({"^.*(youtube|x)\\.com$": {"151.101.2.146": True}})
         official = _cfg(X_OFFICIAL, X_ECH)
         self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
         self.assertIn("^.*(youtube|x)\\.com$", source["server"]["preSetIpList"])
 
     def test_reconcile_keeps_alternation_regex(self):
-        # Copilot on PR #97: a multi-branch regex whose last branch ends in
-        # .x.com must not be deleted, or the other branch loses its preset.
+        # Copilot 在 PR #97 指出：多分支正则的最后一个分支虽然以 .x.com
+        # 结尾，但不能整体删除，否则另一条分支会丢预设。
         source = _cfg({"^bar\\.example$|^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
         official = _cfg(X_OFFICIAL, X_ECH)
         self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
@@ -67,8 +67,8 @@ class EchPresetTest(unittest.TestCase):
         )
 
     def test_reconcile_keeps_subdomain_of_exact_ech(self):
-        # The ECH rule covers only greasyfork.org, not foo.greasyfork.org;
-        # a subdomain preset must not be deleted on the strength of the base.
+        # ECH 规则只覆盖 greasyfork.org，不覆盖 foo.greasyfork.org；
+        # 不能仅凭基域名就把子域的预设删掉。
         source = _cfg({"^foo[0-9]+\\.greasyfork\\.org$": {"151.101.2.146": True}})
         official = _cfg({"greasyfork.org": {"96.126.98.220": True}}, ["greasyfork.org"])
         self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
@@ -77,7 +77,7 @@ class EchPresetTest(unittest.TestCase):
         )
 
     def test_reconcile_keeps_youtube_alternation_regex(self):
-        # The exact example from the Copilot comment: the | guard keeps it.
+        # Copilot 评论里的原例：| 守卫会让它保留。
         source = _cfg({"^youtube\\.com$|^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
         official = _cfg(X_OFFICIAL, X_ECH)
         self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
