@@ -66,6 +66,16 @@ class EchPresetTest(unittest.TestCase):
             "^bar\\.example$|^foo[0-9]+\\.x\\.com$", source["server"]["preSetIpList"]
         )
 
+    def test_reconcile_keeps_subdomain_of_exact_ech(self):
+        # The ECH rule covers only greasyfork.org, not foo.greasyfork.org;
+        # a subdomain preset must not be deleted on the strength of the base.
+        source = _cfg({"^foo[0-9]+\\.greasyfork\\.org$": {"151.101.2.146": True}})
+        official = _cfg({"greasyfork.org": {"96.126.98.220": True}}, ["greasyfork.org"])
+        self.assertEqual(reconcile_ech_preset_ips(source, official), 0)
+        self.assertIn(
+            "^foo[0-9]+\\.greasyfork\\.org$", source["server"]["preSetIpList"]
+        )
+
     def test_reconcile_keeps_youtube_alternation_regex(self):
         # The exact example from the Copilot comment: the | guard keeps it.
         source = _cfg({"^youtube\\.com$|^foo[0-9]+\\.x\\.com$": {"151.101.2.146": True}})
